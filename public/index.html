@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Pong Multiplataforma</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    body {
+      margin: 0; background: #0d0d0d; color: #fff; font-family: 'Courier New', monospace;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      height: 100vh; overflow: hidden; touch-action: none;
+    }
+    canvas {
+      background: #000; border: 3px solid #fff;
+      max-width: 96vw; max-height: 75vh; aspect-ratio: 8 / 5;
+      box-shadow: 0 0 20px rgba(255,255,255,0.15);
+    }
+    #menu {
+      position: absolute; text-align: center; background: rgba(15, 15, 15, 0.92);
+      padding: 30px; border: 2px solid #fff; border-radius: 8px;
+    }
+    h1 { margin-top: 0; font-size: 36px; letter-spacing: 4px; }
+    button {
+      display: block; width: 240px; margin: 15px auto; padding: 14px;
+      font-size: 16px; font-family: inherit; cursor: pointer;
+      background: #fff; color: #000; border: none; font-weight: bold;
+    }
+    button:active { background: #ccc; }
+    #status { margin-bottom: 12px; font-size: 18px; height: 24px; text-align: center; }
+    #controls-hint { margin-top: 10px; font-size: 13px; color: #888; text-align: center; }
+  </style>
+</head>
+<body>
+  <div id="status">Partidas a 15 puntos</div>
+  <canvas id="game" width="800" height="500"></canvas>
+  <div id="controls-hint">Móvil: desliza el dedo | PC: ratón o flechas ↑ ↓</div>
+
+  <div id="menu">
+    <h1>PONG</h1>
+    <button onclick="startSolo()">1 JUGADOR (VS IA)</button>
+    <button onclick="findOnline()">2 JUGADORES (ONLINE)</button>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const menu = document.getElementById('menu');
+    const statusText = document.getElementById('status');
+    const socket = io();
+
+    let mode = null; // 'solo' o 'online'
+    let roomId = null;
+    let playerIndex = 0;
+    let state = { p1Y: 200, p2Y: 200, ball: { x: 400, y: 250, vx: 5, vy: 4 }, scores: [0, 0] };
+    let keys = { ArrowUp: false, ArrowDown: false };
+
+    // Generador de sonidos retro sin archivos externos
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(type) {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.type = 'square';
+
+      if (type === 'paddle') {
+        osc.frequency.setValueAtTime(480, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.06);
+      } else if (type === 'wall') {
+        osc.frequency.setValueAtTime(240, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.06);
+      } else if (type === 'score') {
+        osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.12, audioCtx.currentTime);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.25);
+      }
+    }
+
+    // Actualizar posición de pala
+    function updateMyPaddle(y) {
+      y = Math.max(0, Math.min(400, y));
+      if (mode === 'solo') {
+        state.p1Y = y;
+      } else if (mode === 'online' && roomId) {
+        if (playerIndex === 0) state.p1Y = y;
+        else state.p2Y = y;
+        socket.emit('move', { roomId, y });
+      }
+    }
+
+    // Control táctil (Android / iPhone) y ratón (Windows)
+    function handlePointer(clientY) {
+      if (!mode) return;
+      const rect = canvas.getBoundingClientRect();
+      const scaleY = canvas.height / rect.height;
+      const y = (clientY - rect.top) * scaleY - 50;
+      updateMyPaddle(y);
+    }
+
+    canvas.addEventListener('mousemove', e => handlePointer(e.clientY));
+    canvas.addEventListener('touchmove', e => {
+      e.preventDefault();
+      if (e.touches.length > 0) handlePointer(e.touches[0].clientY);
+    }, { passive: false });
+
+    // Control por teclado (Windows)
+    window.addEventListener('keydown', e => { if (e.key in keys) keys[e.key] = true; });
+    window.addEventListener('keyup', e => { if (e.key in keys) keys[e.key] = false; });
+
+    function processKeyboard() {
+      if (!mode) return;
+      let currentY = (mode === 'solo' || playerIndex === 0) ? state.p1Y : state.p2Y;
+      if (keys.ArrowUp) updateMyPaddle(currentY - 7);
+      if (keys.ArrowDown) updateMyPaddle(currentY + 7);
+    }
+
+    // --- MODO 1 JUGADOR (LOCAL) ---
+    function startSolo() {
+      playSound('paddle');
+      mode = 'solo';
+      menu.style.display = 'none';
+      statusText.innerText = 'Tú vs IA (Primero a 15 pts)';
+      state = { p1Y: 200, p2Y: 200, ball: { x: 400, y: 250, vx: 5, vy: 4 }, scores: [0, 0] };
+      requestAnimationFrame(loopSolo);
+    }
+
+    function loopSolo() {
+      if (mode !== 'solo') return;
+      processKeyboard();
+
+      state.ball.x += state.ball.vx;
+      state.ball.y += state.ball.vy;
+
+      if (state.ball.y <= 10 || state.ball.y >= 490) {
+        state.ball.vy *= -1;
+        playSound('wall');
+      }
+
+      // IA rival
+      const aiCenter = state.p2Y + 50;
+      if (aiCenter < state.ball.y - 12) state.p2Y += 4.3;
+      else if (aiCenter > state.ball.y + 12) state.p2Y -= 4.3;
+      state.p2Y = Math.max(0, Math.min(400, state.p2Y));
+
+      // Rebotes palas
+      if (state.ball.x <= 35 && state.ball.x >= 20 && state.ball.y >= state.p1Y && state.ball.y <= state.p1Y + 100) {
+        state.ball.vx = Math.abs(state.ball.vx) * 1.05;
+        state.ball.vy = ((state.ball.y - (state.p1Y + 50)) / 50) * 6;
+        playSound('paddle');
+      }
+      if (state.ball.x >= 765 && state.ball.x <= 780 && state.ball.y >= state.p2Y && state.ball.y <= state.p2Y + 100) {
+        state.ball.vx = -Math.abs(state.ball.vx) * 1.05;
+        state.ball.vy = ((state.ball.y - (state.p2Y + 50)) / 50) * 6;
+        playSound('paddle');
+      }
+
+      // Puntos
+      if (state.ball.x < 0) {
+        state.scores[1]++;
+        playSound('score');
+        state.ball = { x: 400, y: 250, vx: 5, vy: (Math.random() * 6) - 3 };
+      }
+      if (state.ball.x > 800) {
+        state.scores[0]++;
+        playSound('score');
+        state.ball = { x: 400, y: 250, vx: -5, vy: (Math.random() * 6) - 3 };
+      }
+
+      draw();
+
+      if (state.scores[0] >= 15 || state.scores[1] >= 15) {
+        statusText.innerText = state.scores[0] >= 15 ? '¡GANASTE LA PARTIDA!' : 'GANÓ LA IA';
+        mode = null;
+        menu.style.display = 'block';
+        return;
+      }
+      requestAnimationFrame(loopSolo);
+    }
+
+    // --- MODO 2 JUGADORES (ONLINE) ---
+    function findOnline() {
+      playSound('paddle');
+      menu.style.display = 'none';
+      statusText.innerText = 'Conectando con el servidor...';
+      socket.emit('findMatch');
+    }
+
+    socket.on('waiting', () => {
+      statusText.innerText = 'Esperando a que entre tu amigo...';
+    });
+
+    socket.on('matchStart', (data) => {
+      mode = 'online';
+      roomId = data.roomId;
+      playerIndex = data.playerIndex;
+      statusText.innerText = playerIndex === 0 ? 'Eres Jugador 1 (Izquierda)' : 'Eres Jugador 2 (Derecha)';
+      requestAnimationFrame(loopOnlineKeyboard);
+    });
+
+    function loopOnlineKeyboard() {
+      if (mode !== 'online') return;
+      processKeyboard();
+      requestAnimationFrame(loopOnlineKeyboard);
+    }
+
+    socket.on('sound', (type) => playSound(type));
+
+    socket.on('state', (serverState) => {
+      state = serverState;
+      draw();
+    });
+
+    socket.on('gameOver', ({ scores }) => {
+      const won = (playerIndex === 0 && scores[0] >= 15) || (playerIndex === 1 && scores[1] >= 15);
+      statusText.innerText = won ? '¡VICTORIA! (15 PUNTOS)' : 'DERROTA';
+      mode = null;
+      menu.style.display = 'block';
+    });
+
+    socket.on('opponentLeft', () => {
+      statusText.innerText = 'Tu amigo abandonó la partida';
+      mode = null;
+      menu.style.display = 'block';
+    });
+
+    // Dibujado en pantalla
+    function draw() {
+      ctx.clearRect(0, 0, 800, 500);
+      ctx.fillStyle = '#fff';
+      for (let i = 0; i < 500; i += 30) ctx.fillRect(398, i, 4, 15);
+      ctx.fillRect(20, state.p1Y, 15, 100);
+      ctx.fillRect(765, state.p2Y, 15, 100);
+      ctx.fillRect(state.ball.x - 10, state.ball.y - 10, 20, 20);
+      ctx.font = '50px Courier New';
+      ctx.fillText(state.scores[0], 290, 70);
+      ctx.fillText(state.scores[1], 450, 70);
+    }
+
+    draw();
+  </script>
+</body>
+</html>
