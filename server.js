@@ -10,11 +10,14 @@ const io = new Server(server);
 app.use(express.static(path.join(__dirname, 'public')));
 
 const WIN_SCORE = 15;
-let waitingPlayer = null;
+let waitingNormal = null;
+let waitingChaos = null;
 const games = {};
 
 io.on('connection', (socket) => {
-  socket.on('findMatch', () => {
+  socket.on('findMatch', ({ chaosMode }) => {
+    let waitingPlayer = chaosMode ? waitingChaos : waitingNormal;
+
     if (waitingPlayer && waitingPlayer.id !== socket.id) {
       const roomId = `room_${waitingPlayer.id}_${socket.id}`;
       socket.join(roomId);
@@ -22,17 +25,25 @@ io.on('connection', (socket) => {
 
       games[roomId] = {
         players: [waitingPlayer.id, socket.id],
+        chaosMode: !!chaosMode,
         p1Y: 200,
         p2Y: 200,
+        p1H: 100,
+        p2H: 100,
         ball: { x: 400, y: 250, vx: 5, vy: 4 },
-        scores: [0, 0]
+        scores: [0, 0],
+        powerUp: { active: false, x: 400, y: 250, type: 'big', timer: 0 },
+        lastHit: null
       };
 
-      io.to(waitingPlayer.id).emit('matchStart', { roomId, playerIndex: 0 });
-      io.to(socket.id).emit('matchStart', { roomId, playerIndex: 1 });
-      waitingPlayer = null;
+      io.to(waitingPlayer.id).emit('matchStart', { roomId, playerIndex: 0, chaosMode });
+      io.to(socket.id).emit('matchStart', { roomId, playerIndex: 1, chaosMode });
+
+      if (chaosMode) waitingChaos = null;
+      else waitingNormal = null;
     } else {
-      waitingPlayer = socket;
+      if (chaosMode) waitingChaos = socket;
+      else waitingNormal = socket;
       socket.emit('waiting');
     }
   });
@@ -45,7 +56,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    if (waitingPlayer && waitingPlayer.id === socket.id) waitingPlayer = null;
+    if (waitingNormal && waitingNormal.id === socket.id) waitingNormal = null;
+    if (waitingChaos && waitingChaos.id === socket.id) waitingChaos = null;
     for (const roomId in games) {
       if (games[roomId].players.includes(socket.id)) {
         io.to(roomId).emit('opponentLeft');
@@ -61,6 +73,38 @@ setInterval(() => {
     g.ball.x += g.ball.vx;
     g.ball.y += g.ball.vy;
 
+    // Lógica de Power-Ups en Modo Caos
+    if (g.chaosMode) {
+      g.powerUp.timer++;
+      if (!g.powerUp.active && g.powerUp.timer > 300) {
+        const types = ['big', 'small', 'fast'];
+        g.powerUp = {
+          active: true,
+          x: 250 + Math.random() * 300,
+          y: 80 + Math.random() * 340,
+          type: types[Math.floor(Math.random() * types.length)],
+          timer: 0
+        };
+      }
+      if (g.powerUp.active) {
+        const dist = Math.hypot(g.ball.x - g.powerUp.x, g.ball.y - g.powerUp.y);
+        if (dist < 28) {
+          g.powerUp.active = false;
+          g.powerUp.timer = 0;
+          io.to(roomId).emit('sound', 'powerup');
+          if (g.powerUp.type === 'big') {
+            if (g.lastHit === 0) g.p1H = 160;
+            if (g.lastHit === 1) g.p2H = 160;
+          } else if (g.powerUp.type === 'small') {
+            if (g.lastHit === 0) g.p2H = 55;
+            if (g.lastHit === 1) g.p1H = 55;
+          } else if (g.powerUp.type === 'fast') {
+            g.ball.vx *= 1.35;
+          }
+        }
+      }
+    }
+
     // Rebote techo y suelo
     if (g.ball.y <= 10 || g.ball.y >= 490) {
       g.ball.vy *= -1;
@@ -68,18 +112,20 @@ setInterval(() => {
     }
 
     // Rebote pala izquierda
-    if (g.ball.x <= 35 && g.ball.x >= 20 && g.ball.y >= g.p1Y && g.ball.y <= g.p1Y + 100) {
+    if (g.ball.x <= 35 && g.ball.x >= 20 && g.ball.y >= g.p1Y && g.ball.y <= g.p1Y + g.p1H) {
       g.ball.vx = Math.abs(g.ball.vx) * 1.05;
-      const hitPos = (g.ball.y - (g.p1Y + 50)) / 50;
+      const hitPos = (g.ball.y - (g.p1Y + g.p1H / 2)) / (g.p1H / 2);
       g.ball.vy = hitPos * 6;
+      g.lastHit = 0;
       io.to(roomId).emit('sound', 'paddle');
     }
 
     // Rebote pala derecha
-    if (g.ball.x >= 765 && g.ball.x <= 780 && g.ball.y >= g.p2Y && g.ball.y <= g.p2Y + 100) {
+    if (g.ball.x >= 765 && g.ball.x <= 780 && g.ball.y >= g.p2Y && g.ball.y <= g.p2Y + g.p2H) {
       g.ball.vx = -Math.abs(g.ball.vx) * 1.05;
-      const hitPos = (g.ball.y - (g.p2Y + 50)) / 50;
+      const hitPos = (g.ball.y - (g.p2Y + g.p2H / 2)) / (g.p2H / 2);
       g.ball.vy = hitPos * 6;
+      g.lastHit = 1;
       io.to(roomId).emit('sound', 'paddle');
     }
 
@@ -94,7 +140,6 @@ setInterval(() => {
       resetBall(g, -1);
     }
 
-    // Comprobar victoria a 15 puntos
     if (g.scores[0] >= WIN_SCORE || g.scores[1] >= WIN_SCORE) {
       io.to(roomId).emit('gameOver', { scores: g.scores });
       delete games[roomId];
@@ -105,6 +150,8 @@ setInterval(() => {
 }, 1000 / 60);
 
 function resetBall(game, dir) {
+  game.p1H = 100;
+  game.p2H = 100;
   game.ball = { x: 400, y: 250, vx: 5 * dir, vy: (Math.random() * 6) - 3 };
 }
 
