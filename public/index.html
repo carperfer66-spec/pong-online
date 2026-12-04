@@ -1,380 +1,133 @@
-const express = require('express');
-const http = require('http');
-const { Server } = require('socket.io');
-const path = require('path');
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>PONG NEÓN</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: sans-serif; }
+    body { background: #080810; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; overflow: hidden; touch-action: none; }
+    #menu { background: #0f0f1c; padding: 20px; border-radius: 14px; border: 2px solid #0ff; box-shadow: 0 0 20px #0ff4; text-align: center; width: 90%; max-width: 380px; }
+    h1 { font-size: 2.5rem; letter-spacing: 6px; text-shadow: 0 0 15px #0ff; margin-bottom: 12px; }
+    .ctrls { display: flex; gap: 5px; margin: 10px 0 15px; }
+    .c-btn { flex: 1; padding: 8px; background: #181828; color: #aaa; border: 1px solid #444; border-radius: 6px; cursor: pointer; }
+    .c-btn.active { border-color: #0ff; color: #fff; background: #0ff3; font-weight: bold; }
+    .m-btn { width: 100%; padding: 12px; margin: 6px 0; background: none; border: 2px solid #0ff; color: #fff; font-weight: bold; border-radius: 8px; cursor: pointer; }
+    .m-btn.pink { border-color: #f0f; }
+    canvas { display: none; background: #05050a; border: 2px solid #0ff; max-width: 98vw; max-height: 85vh; }
+    #touch { display: none; position: fixed; bottom: 20px; left: 20px; right: 20px; justify-content: space-between; pointer-events: none; }
+    #touch button { pointer-events: auto; width: 70px; height: 70px; border-radius: 50%; background: #0ff3; border: 2px solid #0ff; color: #fff; font-size: 24px; }
+    #exit { display: none; position: fixed; top: 10px; right: 10px; padding: 8px 12px; background: #f054; border: 1px solid #f05; color: #fff; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <div id="menu">
+    <h1>PONG</h1>
+    <small style="color:#0ff">Control en móvil:</small>
+    <div class="ctrls">
+      <button class="c-btn active" data-m="trackpad">👆 Deslizar</button>
+      <button class="c-btn" data-m="buttons">🔘 Botones</button>
+      <button class="c-btn" data-m="gyro">📐 Inclinar</button>
+    </div>
+    <button class="m-btn" onclick="startLocal('ai')">🤖 1 JUGADOR (VS IA)</button>
+    <button class="m-btn" onclick="startLocal('survival')">🧱 FRONTÓN</button>
+    <button class="m-btn pink" onclick="findOnline(false)">🌐 2 JUGADORES ONLINE</button>
+    <button class="m-btn pink" onclick="findOnline(true)">⚡ ONLINE CAOS</button>
+    <p id="status" style="color:#ff0; margin-top:8px; font-size:0.9rem;"></p>
+  </div>
 
-const app = express();
-const server = http.createServer(app);
-const io = new Server(server);
+  <button id="exit" onclick="location.reload()">✖ Salir</button>
+  <canvas id="c" width="800" height="500"></canvas>
+  <div id="touch"><button id="up">▲</button><button id="down">▼</button></div>
 
-app.use(express.static(path.join(__dirname, 'public')));
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io(), c = document.getElementById('c'), ctx = c.getContext('2d');
+    let ctrl = 'trackpad', mode = null, roomId = null, pIdx = 0;
+    let p1Y = 200, p2Y = 200, p1H = 100, p2H = 100, ball = {x:400,y:250,vx:5,vy:3}, scores =, pUp = {active:false};
+    let keys = {}, mUp = false, mDown = false, lastY = null;
 
-const WIN_SCORE = 15;
-let waitingNormal = null;
-let waitingChaos = null;
-const games = {};
+    document.querySelectorAll('.c-btn').forEach(b => b.onclick = async () => {
+      document.querySelectorAll('.c-btn').forEach(x => x.classList.remove('active'));
+      b.classList.add('active'); ctrl = b.dataset.m;
+      if (ctrl === 'gyro' && DeviceOrientationEvent?.requestPermission) await DeviceOrientationEvent.requestPermission();
+    });
 
-io.on('connection', (socket) => {
-  socket.on('findMatch', ({ chaosMode }) => {
-    let waitingPlayer = chaosMode ? waitingChaos : waitingNormal;
+    onkeydown = e => keys[e.key] = true; onkeyup = e => keys[e.key] = false;
+    c.onmousemove = e => {
+      let y = ((e.clientY - c.getBoundingClientRect().top) / c.clientHeight) * 500 - 50;
+      if (mode === 'online' && pIdx === 1) p2Y = y; else p1Y = y;
+    };
+    ontouchstart = e => { if (ctrl === 'trackpad') lastY = e.touches[0].clientY; };
+    ontouchmove = e => {
+      if (ctrl !== 'trackpad' || !mode || lastY === null) return;
+      let dy = (e.touches[0].clientY - lastY) * 1.6;
+      if (mode === 'online' && pIdx === 1) p2Y += dy; else p1Y += dy;
+      lastY = e.touches[0].clientY;
+    };
+    document.getElementById('up').ontouchstart = e => { e.preventDefault(); mUp = true; };
+    document.getElementById('up').ontouchend = () => mUp = false;
+    document.getElementById('down').ontouchstart = e => { e.preventDefault(); mDown = true; };
+    document.getElementById('down').ontouchend = () => mDown = false;
+    ondeviceorientation = e => {
+      if (ctrl !== 'gyro' || !mode || e.beta === null) return;
+      let s = (Math.max(-25, Math.min(25, e.beta - 45)) / 25) * 9;
+      if (mode === 'online' && pIdx === 1) p2Y += s; else p1Y += s;
+    };
 
-    if (waitingPlayer && waitingPlayer.id !== socket.id) {
-      const roomId = `room_${waitingPlayer.id}_${socket.id}`;
-      socket.join(roomId);
-      waitingPlayer.join(roomId);
-
-      games[roomId] = {
-        players: [waitingPlayer.id, socket.id],
-        chaosMode: !!chaosMode,
-        p1Y: 200,
-        p2Y: 200,
-        p1H: 100,
-        p2H: 100,
-        ball: { x: 400, y: 250, vx: 5, vy: 4 },
-        scores: [0, 0],
-        powerUp: { active: false, x: 400, y: 250, type: 'big', timer: 0 },
-        lastHit: null
-      };
-
-      io.to(waitingPlayer.id).emit('matchStart', { roomId, playerIndex: 0, chaosMode });
-      io.to(socket.id).emit('matchStart', { roomId, playerIndex: 1, chaosMode });
-
-      if (chaosMode) waitingChaos = null;
-      else waitingNormal = null;
-    } else {
-      if (chaosMode) waitingChaos = socket;
-      else waitingNormal = socket;
-      socket.emit('waiting');
+    function show() {
+      document.getElementById('menu').style.display = 'none';
+      c.style.display = 'block'; document.getElementById('exit').style.display = 'block';
+      document.getElementById('touch').style.display = ctrl === 'buttons' ? 'flex' : 'none';
     }
-  });
+    function startLocal(m) { mode = m; scores =; show(); loop(); }
+    function findOnline(chaos) { document.getElementById('status').innerText = 'Buscando rival...'; socket.emit('findMatch', {chaosMode: chaos}); }
 
-  socket.on('move', ({ roomId, y }) => {
-    const game = games[roomId];
-    if (!game) return;
-    if (game.players[0] === socket.id) game.p1Y = y;
-    if (game.players[1] === socket.id) game.p2Y = y;
-  });
+    socket.on('waiting', () => document.getElementById('status').innerText = 'Esperando rival...');
+    socket.on('matchStart', d => { mode = 'online'; roomId = d.roomId; pIdx = d.playerIndex; show(); loop(); });
+    socket.on('state', s => { if (pIdx===0) p2Y=s.p2Y; else p1Y=s.p1Y; p1H=s.p1H; p2H=s.p2H; ball=s.ball; scores=s.scores; pUp=s.powerUp; });
+    socket.on('gameOver', d => { alert(`Fin: ${d.scores[0]} - ${d.scores[1]}`); location.reload(); });
+    socket.on('opponentLeft', () => { alert('Rival desconectado'); location.reload(); });
 
-  socket.on('disconnect', () => {
-    if (waitingNormal && waitingNormal.id === socket.id) waitingNormal = null;
-    if (waitingChaos && waitingChaos.id === socket.id) waitingChaos = null;
-    for (const roomId in games) {
-      if (games[roomId].players.includes(socket.id)) {
-        io.to(roomId).emit('opponentLeft');
-        delete games[roomId];
-      }
-    }
-  });
-});
+    function loop() {
+      let y = (mode === 'online' && pIdx === 1) ? p2Y : p1Y;
+      let h = (mode === 'online' && pIdx === 1) ? p2H : p1H;
+      if (keys['ArrowUp'] || keys['w'] || mUp) y -= 8;
+      if (keys['ArrowDown'] || keys['s'] || mDown) y += 8;
+      y = Math.max(0, Math.min(500 - h, y));
+      if (mode === 'online' && pIdx === 1) p2Y = y; else p1Y = y;
+      if (mode === 'online') socket.emit('move', {roomId, y});
 
-setInterval(() => {
-  for (const roomId in games) {
-    const g = games[roomId];
-    g.ball.x += g.ball.vx;
-    g.ball.y += g.ball.vy;
-
-    // Lógica de Power-Ups en Modo Caos
-    if (g.chaosMode) {
-      g.powerUp.timer++;
-      if (!g.powerUp.active && g.powerUp.timer > 300) {
-        const types = ['big', 'small', 'fast'];
-        g.powerUp = {
-          active: true,
-          x: 250 + Math.random() * 300,
-          y: 80 + Math.random() * 340,
-          type: types[Math.floor(Math.random() * types.length)],
-          timer: 0
-        };
-      }
-      if (g.powerUp.active) {
-        const dist = Math.hypot(g.ball.x - g.powerUp.x, g.ball.y - g.powerUp.y);
-        if (dist < 28) {
-          g.powerUp.active = false;
-          g.powerUp.timer = 0;
-          io.to(roomId).emit('sound', 'powerup');
-          if (g.powerUp.type === 'big') {
-            if (g.lastHit === 0) g.p1H = 160;
-            if (g.lastHit === 1) g.p2H = 160;
-          } else if (g.powerUp.type === 'small') {
-            if (g.lastHit === 0) g.p2H = 55;
-            if (g.lastHit === 1) g.p1H = 55;
-          } else if (g.powerUp.type === 'fast') {
-            g.ball.vx *= 1.35;
-          }
+      if (mode !== 'online') {
+        ball.x += ball.vx; ball.y += ball.vy;
+        if (ball.y <= 10 || ball.y >= 490) ball.vy *= -1;
+        if (ball.x <= 35 && ball.x >= 20 && ball.y >= p1Y && ball.y <= p1Y + p1H) {
+          ball.vx = Math.abs(ball.vx) * 1.05; ball.vy = ((ball.y - (p1Y + p1H/2)) / (p1H/2)) * 6;
+          if (mode === 'survival') scores[0]++;
+        }
+        if (mode === 'ai') {
+          if (p2Y + p2H/2 < ball.y - 15) p2Y += 5; else if (p2Y + p2H/2 > ball.y + 15) p2Y -= 5;
+          if (ball.x >= 765 && ball.x <= 780 && ball.y >= p2Y && ball.y <= p2Y + p2H) ball.vx = -Math.abs(ball.vx) * 1.05;
+          if (ball.x < 0) { scores[1]++; ball = {x:400,y:250,vx:5,vy:3}; }
+          if (ball.x > 800) { scores[0]++; ball = {x:400,y:250,vx:-5,vy:-3}; }
+          if (scores[0]>=15 || scores[1]>=15) { alert(scores[0]>=15?'¡GANASTE!':'¡GANÓ IA!'); location.reload(); return; }
+        } else if (mode === 'survival') {
+          if (ball.x >= 785) ball.vx = -Math.abs(ball.vx);
+          if (ball.x < 0) { alert(`Puntos: ${scores[0]}`); location.reload(); return; }
         }
       }
+
+      ctx.clearRect(0, 0, 800, 500);
+      ctx.fillStyle = '#fff2'; ctx.font = 'bold 100px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(scores[0], 200, 280); if (mode !== 'survival') ctx.fillText(scores[1], 600, 280);
+      if (pUp?.active) { ctx.fillStyle = '#ff0'; ctx.beginPath(); ctx.arc(pUp.x, pUp.y, 15, 0, 7); ctx.fill(); }
+      ctx.shadowBlur = 15; ctx.shadowColor = '#0ff'; ctx.fillStyle = '#0ff'; ctx.fillRect(20, p1Y, 15, p1H);
+      ctx.shadowColor = mode==='survival'?'#ff0':'#f0f'; ctx.fillStyle = ctx.shadowColor;
+      ctx.fillRect(mode==='survival'?785:765, mode==='survival'?0:p2Y, 15, mode==='survival'?500:p2H);
+      ctx.shadowColor = '#fff'; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ball.x, ball.y, 10, 0, 7); ctx.fill();
+      ctx.shadowBlur = 0;
+      requestAnimationFrame(loop);
     }
-
-    // Rebote techo y suelo
-    if (g.ball.y <= 10 || g.ball.y >= 490) {
-      g.ball.vy *= -1;
-      io.to(roomId).emit('sound', 'wall');
-    }
-
-    // Rebote pala izquierda
-    if (g.ball.x <= 35 && g.ball.x >= 20 && g.ball.y >= g.p1Y && g.ball.y <= g.p1Y + g.p1H) {
-      g.ball.vx = Math.abs(g.ball.vx) * 1.05;
-      const hitPos = (g.ball.y - (g.p1Y + g.p1H / 2)) / (g.p1H / 2);
-      g.ball.vy = hitPos * 6;
-      g.lastHit = 0;
-      io.to(roomId).emit('sound', 'paddle');
-    }
-
-    // Rebote pala derecha
-    if (g.ball.x >= 765 && g.ball.x <= 780 && g.ball.y >= g.p2Y && g.ball.y <= g.p2Y + g.p2H) {
-      g.ball.vx = -Math.abs(g.ball.vx) * 1.05;
-      const hitPos = (g.ball.y - (g.p2Y + g.p2H / 2)) / (g.p2H / 2);
-      g.ball.vy = hitPos * 6;
-      g.lastHit = 1;
-      io.to(roomId).emit('sound', 'paddle');
-    }
-
-    // Goles
-    if (g.ball.x < 0) {
-      g.scores[1]++;
-      io.to(roomId).emit('sound', 'score');
-      resetBall(g, 1);
-    } else if (g.ball.x > 800) {
-      g.scores[0]++;
-      io.to(roomId).emit('sound', 'score');
-      resetBall(g, -1);
-    }
-
-    if (g.scores[0] >= WIN_SCORE || g.scores[1] >= WIN_SCORE) {
-      io.to(roomId).emit('gameOver', { scores: g.scores });
-      delete games[roomId];
-    } else {
-      io.to(roomId).emit('state', g);
-    }
-  }
-}, 1000 / 60);
-
-function resetBall(game, dir) {
-  game.p1H = 100;
-  game.p2H = 100;
-  game.ball = { x: 400, y: 250, vx: 5 * dir, vy: (Math.random() * 6) - 3 };
-}
-
-const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`Servidor activo en puerto ${PORT}`));
-    function startLocal(mode) {
-gameMode = mode;
-scores = [0, 0];
-p1Y = 200; p2Y = 200; p1H = 100; p2H = 100;
-ball = { x: 400, y: 250, vx: 5, vy: 3 };
-showGameScreen();
-loopLocal();
-}
-function findOnline(chaosMode) {
-statusText.innerText = 'Buscando rival...';
-socket.emit('findMatch', { chaosMode });
-}
-socket.on('waiting', () => {
-statusText.innerText = 'Esperando a otro jugador...';
-});
-socket.on('matchStart', data => {
-gameMode = 'online';
-roomId = data.roomId;
-playerIndex = data.playerIndex;
-showGameScreen();
-loopOnline();
-});
-socket.on('state', state => {
-if (playerIndex === 0) p2Y = state.p2Y;
-else p1Y = state.p1Y;
-p1H = state.p1H;
-p2H = state.p2H;
-ball = state.ball;
-scores = state.scores;
-powerUp = state.powerUp;
-});
-socket.on('sound', type => {
-playSound(type);
-if (type === 'paddle' || type === 'score') {
-spawnParticles(ball.x, ball.y, type === 'score' ? '#ff0' : '#0ff');
-shakeFrames = 5;
-}
-});
-socket.on('gameOver', ({ scores }) => {
-alert(¡Fin de la partida! Marcador: ${scores[0]} - ${scores[1]});
-location.reload();
-});
-socket.on('opponentLeft', () => {
-alert('El rival se ha desconectado.');
-location.reload();
-});
-function updateMyPaddle() {
-let myY = (gameMode === 'online' && playerIndex === 1) ? p2Y : p1Y;
-let myH = (gameMode === 'online' && playerIndex === 1) ? p2H : p1H;
-if (keys['ArrowUp'] || keys['w'] || keys['W'] || moveUp) myY -= 8;
-if (keys['ArrowDown'] || keys['s'] || keys['S'] || moveDown) myY += 8;
-myY = Math.max(0, Math.min(canvas.height - myH, myY));
-if (gameMode === 'online' && playerIndex === 1) p2Y = myY;
-else p1Y = myY;
-if (gameMode === 'online') {
-socket.emit('move', { roomId, y: myY });
-}
-}
-function loopLocal() {
-updateMyPaddle();
-ball.x += ball.vx;
-ball.y += ball.vy;
-// Techo y suelo
-if (ball.y <= 10 || ball.y >= 490) {
-ball.vy *= -1;
-playSound('wall');
-}
-// Pala izquierda (Jugador)
-if (ball.x <= 35 && ball.x >= 20 && ball.y >= p1Y && ball.y <= p1Y + p1H) {
-ball.vx = Math.abs(ball.vx) * 1.05;
-ball.vy = ((ball.y - (p1Y + p1H / 2)) / (p1H / 2)) * 6;
-playSound('paddle');
-spawnParticles(ball.x, ball.y, '#0ff');
-shakeFrames = 4;
-if (gameMode === 'survival') {
-scores[0]++;
-if (scores[0] > highScore) {
-highScore = scores[0];
-localStorage.setItem('pongHighScore', highScore);
-}
-}
-}
-if (gameMode === 'ai') {
-// IA mueve pala derecha
-const centerP2 = p2Y + p2H / 2;
-if (centerP2 < ball.y - 15) p2Y += 5.2;
-else if (centerP2 > ball.y + 15) p2Y -= 5.2;
-p2Y = Math.max(0, Math.min(canvas.height - p2H, p2Y));
-if (ball.x >= 765 && ball.x <= 780 && ball.y >= p2Y && ball.y <= p2Y + p2H) {
-ball.vx = -Math.abs(ball.vx) * 1.05;
-ball.vy = ((ball.y - (p2Y + p2H / 2)) / (p2H / 2)) * 6;
-playSound('paddle');
-spawnParticles(ball.x, ball.y, '#f0f');
-}
-if (ball.x < 0) { scores[1]++; playSound('score'); ball = { x: 400, y: 250, vx: 5, vy: 3 }; }
-if (ball.x > 800) { scores[0]++; playSound('score'); ball = { x: 400, y: 250, vx: -5, vy: -3 }; }
-if (scores[0] >= 15 || scores[1] >= 15) {
-alert(scores[0] >= 15 ? '¡GANASTE!' : '¡GANÓ LA IA!');
-location.reload();
-return;
-}
-} else if (gameMode === 'survival') {
-// Pared derecha rebota siempre
-if (ball.x >= 785) {
-ball.vx = -Math.abs(ball.vx);
-playSound('wall');
-spawnParticles(ball.x, ball.y, '#ff0');
-}
-if (ball.x < 0) {
-playSound('score');
-alert(¡Fin! Puntos: ${scores[0]} | Récord: ${highScore});
-location.reload();
-return;
-}
-}
-draw();
-animationId = requestAnimationFrame(loopLocal);
-}
-function loopOnline() {
-updateMyPaddle();
-draw();
-animationId = requestAnimationFrame(loopOnline);
-}
-function spawnParticles(x, y, color) {
-for (let i = 0; i < 12; i++) {
-particles.push({
-x, y,
-vx: (Math.random() - 0.5) * 8,
-vy: (Math.random() - 0.5) * 8,
-life: 20,
-color
-});
-}
-}
-function draw() {
-ctx.save();
-if (shakeFrames > 0) {
-ctx.translate((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
-shakeFrames--;
-}
-ctx.clearRect(0, 0, canvas.width, canvas.height);
-// Línea central neón
-ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
-ctx.setLineDash([12, 12]);
-ctx.lineWidth = 4;
-ctx.beginPath();
-ctx.moveTo(400, 0);
-ctx.lineTo(400, 500);
-ctx.stroke();
-ctx.setLineDash([]);
-// Marcador gigante de fondo
-ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-ctx.font = 'bold 120px sans-serif';
-ctx.textAlign = 'center';
-if (gameMode === 'survival') {
-ctx.fillText(scores[0], 400, 260);
-ctx.font = 'bold 20px sans-serif';
-ctx.fillStyle = 'rgba(255, 255, 0, 0.4)';
-ctx.fillText(RÉCORD: ${highScore}, 400, 300);
-} else {
-ctx.fillText(scores[0], 200, 280);
-ctx.fillText(scores[1], 600, 280);
-}
-// Power-Up en Modo Caos
-if (powerUp && powerUp.active) {
-ctx.shadowBlur = 20;
-ctx.shadowColor = '#ff0';
-ctx.fillStyle = powerUp.type === 'big' ? '#0f0' : (powerUp.type === 'small' ? '#f05' : '#ff0');
-ctx.beginPath();
-ctx.arc(powerUp.x, powerUp.y, 16, 0, Math.PI * 2);
-ctx.fill();
-}
-// Pala 1 (Cian Neón)
-ctx.shadowBlur = 18;
-ctx.shadowColor = '#0ff';
-ctx.fillStyle = '#0ff';
-ctx.fillRect(20, p1Y, 15, p1H);
-// Pala 2 o Pared Frontón
-if (gameMode === 'survival') {
-ctx.shadowColor = '#ff0';
-ctx.fillStyle = '#ff0';
-ctx.fillRect(785, 0, 15, 500);
-} else {
-ctx.shadowColor = '#f0f';
-ctx.fillStyle = '#f0f';
-ctx.fillRect(765, p2Y, 15, p2H);
-}
-// Estela de la pelota
-trail.push({ x: ball.x, y: ball.y });
-if (trail.length > 7) trail.shift();
-trail.forEach((pos, idx) => {
-ctx.globalAlpha = (idx + 1) / trail.length * 0.4;
-ctx.fillStyle = '#fff';
-ctx.beginPath();
-ctx.arc(pos.x, pos.y, 9, 0, Math.PI * 2);
-ctx.fill();
-});
-ctx.globalAlpha = 1;
-// Pelota brillante
-ctx.shadowBlur = 20;
-ctx.shadowColor = '#fff';
-ctx.fillStyle = '#fff';
-ctx.beginPath();
-ctx.arc(ball.x, ball.y, 10, 0, Math.PI * 2);
-ctx.fill();
-// Partículas
-particles.forEach((p, idx) => {
-ctx.fillStyle = p.color;
-ctx.globalAlpha = p.life / 20;
-ctx.fillRect(p.x, p.y, 4, 4);
-p.x += p.vx;
-p.y += p.vy;
-p.life--;
-if (p.life <= 0) particles.splice(idx, 1);
-});
-ctx.globalAlpha = 1;
-ctx.restore();
-}
- </script>
+  </script>
 </body>
-</html>  
+</html>
