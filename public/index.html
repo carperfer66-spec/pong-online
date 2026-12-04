@@ -42,33 +42,47 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script>
-    const socket = io(), c = document.getElementById('c'), ctx = c.getContext('2d');
+    const socket = typeof io === 'function' ? io() : null;
+    const c = document.getElementById('c');
+    const ctx = c.getContext('2d');
+
     let ctrl = 'trackpad', mode = null, roomId = null, pIdx = 0;
-    let p1Y = 200, p2Y = 200, p1H = 100, p2H = 100, ball = {x:400,y:250,vx:5,vy:3}, scores =, pUp = {active:false};
+    let p1Y = 200, p2Y = 200, p1H = 100, p2H = 100;
+    let ball = { x: 400, y: 250, vx: 5, vy: 3 };
+    let scores = [0, 0];
+    let pUp = { active: false };
     let keys = {}, mUp = false, mDown = false, lastY = null;
 
     document.querySelectorAll('.c-btn').forEach(b => b.onclick = async () => {
       document.querySelectorAll('.c-btn').forEach(x => x.classList.remove('active'));
-      b.classList.add('active'); ctrl = b.dataset.m;
-      if (ctrl === 'gyro' && DeviceOrientationEvent?.requestPermission) await DeviceOrientationEvent.requestPermission();
+      b.classList.add('active');
+      ctrl = b.dataset.m;
+      if (ctrl === 'gyro' && typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try { await DeviceOrientationEvent.requestPermission(); } catch (err) {}
+      }
     });
 
-    onkeydown = e => keys[e.key] = true; onkeyup = e => keys[e.key] = false;
+    onkeydown = e => keys[e.key] = true;
+    onkeyup = e => keys[e.key] = false;
+
     c.onmousemove = e => {
       let y = ((e.clientY - c.getBoundingClientRect().top) / c.clientHeight) * 500 - 50;
       if (mode === 'online' && pIdx === 1) p2Y = y; else p1Y = y;
     };
-    ontouchstart = e => { if (ctrl === 'trackpad') lastY = e.touches[0].clientY; };
+
+    ontouchstart = e => { if (ctrl === 'trackpad' && e.touches.length) lastY = e.touches[0].clientY; };
     ontouchmove = e => {
-      if (ctrl !== 'trackpad' || !mode || lastY === null) return;
+      if (ctrl !== 'trackpad' || !mode || lastY === null || !e.touches.length) return;
       let dy = (e.touches[0].clientY - lastY) * 1.6;
       if (mode === 'online' && pIdx === 1) p2Y += dy; else p1Y += dy;
       lastY = e.touches[0].clientY;
     };
+
     document.getElementById('up').ontouchstart = e => { e.preventDefault(); mUp = true; };
     document.getElementById('up').ontouchend = () => mUp = false;
     document.getElementById('down').ontouchstart = e => { e.preventDefault(); mDown = true; };
     document.getElementById('down').ontouchend = () => mDown = false;
+
     ondeviceorientation = e => {
       if (ctrl !== 'gyro' || !mode || e.beta === null) return;
       let s = (Math.max(-25, Math.min(25, e.beta - 45)) / 25) * 9;
@@ -77,17 +91,42 @@
 
     function show() {
       document.getElementById('menu').style.display = 'none';
-      c.style.display = 'block'; document.getElementById('exit').style.display = 'block';
+      c.style.display = 'block';
+      document.getElementById('exit').style.display = 'block';
       document.getElementById('touch').style.display = ctrl === 'buttons' ? 'flex' : 'none';
     }
-    function startLocal(m) { mode = m; scores =; show(); loop(); }
-    function findOnline(chaos) { document.getElementById('status').innerText = 'Buscando rival...'; socket.emit('findMatch', {chaosMode: chaos}); }
 
-    socket.on('waiting', () => document.getElementById('status').innerText = 'Esperando rival...');
-    socket.on('matchStart', d => { mode = 'online'; roomId = d.roomId; pIdx = d.playerIndex; show(); loop(); });
-    socket.on('state', s => { if (pIdx===0) p2Y=s.p2Y; else p1Y=s.p1Y; p1H=s.p1H; p2H=s.p2H; ball=s.ball; scores=s.scores; pUp=s.powerUp; });
-    socket.on('gameOver', d => { alert(`Fin: ${d.scores[0]} - ${d.scores[1]}`); location.reload(); });
-    socket.on('opponentLeft', () => { alert('Rival desconectado'); location.reload(); });
+    function startLocal(m) {
+      mode = m;
+      scores = [0, 0];
+      p1Y = 200;
+      p2Y = 200;
+      ball = { x: 400, y: 250, vx: 5, vy: 3 };
+      show();
+      loop();
+    }
+
+    function findOnline(chaos) {
+      const statusEl = document.getElementById('status');
+      if (!socket) {
+        statusEl.innerText = 'Modo online no disponible en este servidor.';
+        return;
+      }
+      statusEl.innerText = 'Buscando rival...';
+      socket.emit('findMatch', { chaosMode: chaos });
+    }
+
+    if (socket) {
+      socket.on('waiting', () => document.getElementById('status').innerText = 'Esperando rival...');
+      socket.on('matchStart', d => { mode = 'online'; roomId = d.roomId; pIdx = d.playerIndex; scores = [0, 0]; show(); loop(); });
+      socket.on('state', s => {
+        if (!s) return;
+        if (pIdx === 0) p2Y = s.p2Y; else p1Y = s.p1Y;
+        p1H = s.p1H; p2H = s.p2H; ball = s.ball; scores = s.scores || [0, 0]; pUp = s.powerUp;
+      });
+      socket.on('gameOver', d => { alert(`Fin: ${d.scores[0]} - ${d.scores[1]}`); location.reload(); });
+      socket.on('opponentLeft', () => { alert('Rival desconectado'); location.reload(); });
+    }
 
     function loop() {
       let y = (mode === 'online' && pIdx === 1) ? p2Y : p1Y;
@@ -96,21 +135,23 @@
       if (keys['ArrowDown'] || keys['s'] || mDown) y += 8;
       y = Math.max(0, Math.min(500 - h, y));
       if (mode === 'online' && pIdx === 1) p2Y = y; else p1Y = y;
-      if (mode === 'online') socket.emit('move', {roomId, y});
+      if (mode === 'online' && socket) socket.emit('move', { roomId, y });
 
       if (mode !== 'online') {
         ball.x += ball.vx; ball.y += ball.vy;
         if (ball.y <= 10 || ball.y >= 490) ball.vy *= -1;
         if (ball.x <= 35 && ball.x >= 20 && ball.y >= p1Y && ball.y <= p1Y + p1H) {
-          ball.vx = Math.abs(ball.vx) * 1.05; ball.vy = ((ball.y - (p1Y + p1H/2)) / (p1H/2)) * 6;
+          ball.vx = Math.abs(ball.vx) * 1.05;
+          ball.vy = ((ball.y - (p1Y + p1H / 2)) / (p1H / 2)) * 6;
           if (mode === 'survival') scores[0]++;
         }
         if (mode === 'ai') {
-          if (p2Y + p2H/2 < ball.y - 15) p2Y += 5; else if (p2Y + p2H/2 > ball.y + 15) p2Y -= 5;
+          if (p2Y + p2H / 2 < ball.y - 15) p2Y += 5;
+          else if (p2Y + p2H / 2 > ball.y + 15) p2Y -= 5;
           if (ball.x >= 765 && ball.x <= 780 && ball.y >= p2Y && ball.y <= p2Y + p2H) ball.vx = -Math.abs(ball.vx) * 1.05;
-          if (ball.x < 0) { scores[1]++; ball = {x:400,y:250,vx:5,vy:3}; }
-          if (ball.x > 800) { scores[0]++; ball = {x:400,y:250,vx:-5,vy:-3}; }
-          if (scores[0]>=15 || scores[1]>=15) { alert(scores[0]>=15?'¡GANASTE!':'¡GANÓ IA!'); location.reload(); return; }
+          if (ball.x < 0) { scores[1]++; ball = { x: 400, y: 250, vx: 5, vy: 3 }; }
+          if (ball.x > 800) { scores[0]++; ball = { x: 400, y: 250, vx: -5, vy: -3 }; }
+          if (scores[0] >= 15 || scores[1] >= 15) { alert(scores[0] >= 15 ? '¡GANASTE!' : '¡GANÓ IA!'); location.reload(); return; }
         } else if (mode === 'survival') {
           if (ball.x >= 785) ball.vx = -Math.abs(ball.vx);
           if (ball.x < 0) { alert(`Puntos: ${scores[0]}`); location.reload(); return; }
@@ -119,11 +160,12 @@
 
       ctx.clearRect(0, 0, 800, 500);
       ctx.fillStyle = '#fff2'; ctx.font = 'bold 100px sans-serif'; ctx.textAlign = 'center';
-      ctx.fillText(scores[0], 200, 280); if (mode !== 'survival') ctx.fillText(scores[1], 600, 280);
+      ctx.fillText(scores[0] ?? 0, 200, 280);
+      if (mode !== 'survival') ctx.fillText(scores[1] ?? 0, 600, 280);
       if (pUp?.active) { ctx.fillStyle = '#ff0'; ctx.beginPath(); ctx.arc(pUp.x, pUp.y, 15, 0, 7); ctx.fill(); }
       ctx.shadowBlur = 15; ctx.shadowColor = '#0ff'; ctx.fillStyle = '#0ff'; ctx.fillRect(20, p1Y, 15, p1H);
-      ctx.shadowColor = mode==='survival'?'#ff0':'#f0f'; ctx.fillStyle = ctx.shadowColor;
-      ctx.fillRect(mode==='survival'?785:765, mode==='survival'?0:p2Y, 15, mode==='survival'?500:p2H);
+      ctx.shadowColor = mode === 'survival' ? '#ff0' : '#f0f'; ctx.fillStyle = ctx.shadowColor;
+      ctx.fillRect(mode === 'survival' ? 785 : 765, mode === 'survival' ? 0 : p2Y, 15, mode === 'survival' ? 500 : p2H);
       ctx.shadowColor = '#fff'; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ball.x, ball.y, 10, 0, 7); ctx.fill();
       ctx.shadowBlur = 0;
       requestAnimationFrame(loop);
