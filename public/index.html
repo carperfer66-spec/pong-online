@@ -19,6 +19,7 @@
     #touch button { pointer-events: auto; width: 70px; height: 70px; border-radius: 50%; background: #0ff3; border: 2px solid #0ff; color: #fff; font-size: 24px; }
     #exit { display: none; position: fixed; top: 10px; right: 10px; padding: 8px 12px; background: #f054; border: 1px solid #f05; color: #fff; border-radius: 6px; }
   </style>
+  <link rel="manifest" href="manifest.json">
 </head>
 <body>
   <div id="menu">
@@ -171,5 +172,10 @@
       requestAnimationFrame(loop);
     }
   </script>
+  <script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js');
+  }
+</script>
 </body>
 </html>
