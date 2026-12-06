@@ -1,6 +1,6 @@
 {
-  "name": "Mi Super App",
-  "short_name": "MiApp",
+  "name": "Mi Pong App",
+  "short_name": "Pong",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",
