@@ -9,14 +9,16 @@ const io = new Server(server);
 
 app.use(express.static(path.join(__dirname, 'public')));
 
-const WIN_SCORE = 15;
-let waitingNormal = null;
-let waitingChaos = null;
+// Guardamos las salas de espera según el modo y los puntos elegidos
+const waitingPlayers = {};
 const games = {};
 
 io.on('connection', (socket) => {
-  socket.on('findMatch', ({ chaosMode }) => {
-    let waitingPlayer = chaosMode ? waitingChaos : waitingNormal;
+  // Ahora recibimos también "winScore" desde la pantalla del jugador
+  socket.on('findMatch', ({ chaosMode, winScore }) => {
+    const targetScore = Number(winScore) || 15; // Si no manda nada, serán 15 puntos
+    const queueKey = `${chaosMode ? 'chaos' : 'normal'}_${targetScore}`;
+    const waitingPlayer = waitingPlayers[queueKey];
 
     if (waitingPlayer && waitingPlayer.id !== socket.id) {
       const roomId = `room_${waitingPlayer.id}_${socket.id}`;
@@ -26,6 +28,7 @@ io.on('connection', (socket) => {
       games[roomId] = {
         players: [waitingPlayer.id, socket.id],
         chaosMode: !!chaosMode,
+        winScore: targetScore, // Guardamos los puntos de esta partida
         p1Y: 200,
         p2Y: 200,
         p1H: 100,
@@ -36,14 +39,12 @@ io.on('connection', (socket) => {
         lastHit: null
       };
 
-      io.to(waitingPlayer.id).emit('matchStart', { roomId, playerIndex: 0, chaosMode });
-      io.to(socket.id).emit('matchStart', { roomId, playerIndex: 1, chaosMode });
+      io.to(waitingPlayer.id).emit('matchStart', { roomId, playerIndex: 0, chaosMode, winScore: targetScore });
+      io.to(socket.id).emit('matchStart', { roomId, playerIndex: 1, chaosMode, winScore: targetScore });
 
-      if (chaosMode) waitingChaos = null;
-      else waitingNormal = null;
+      delete waitingPlayers[queueKey];
     } else {
-      if (chaosMode) waitingChaos = socket;
-      else waitingNormal = socket;
+      waitingPlayers[queueKey] = socket;
       socket.emit('waiting');
     }
   });
@@ -56,8 +57,12 @@ io.on('connection', (socket) => {
   });
 
   socket.on('disconnect', () => {
-    if (waitingNormal && waitingNormal.id === socket.id) waitingNormal = null;
-    if (waitingChaos && waitingChaos.id === socket.id) waitingChaos = null;
+    // Si el jugador estaba esperando en alguna cola, lo sacamos
+    for (const key in waitingPlayers) {
+      if (waitingPlayers[key] && waitingPlayers[key].id === socket.id) {
+        delete waitingPlayers[key];
+      }
+    }
     for (const roomId in games) {
       if (games[roomId].players.includes(socket.id)) {
         io.to(roomId).emit('opponentLeft');
@@ -71,9 +76,8 @@ setInterval(() => {
   for (const roomId in games) {
     const g = games[roomId];
 
-    // Guardamos dónde estaba la pelota justo antes de moverse
     const antesX = g.ball.x;
-    const tamanoPelota = 10; // El grosor de la pelota
+    const tamanoPelota = 10;
 
     g.ball.x += g.ball.vx;
     g.ball.y += g.ball.vy;
@@ -110,7 +114,7 @@ setInterval(() => {
       }
     }
 
-    // Rebote techo y suelo (teniendo en cuenta el grosor de la pelota)
+    // Rebote techo y suelo
     if (g.ball.y <= tamanoPelota) {
       g.ball.y = tamanoPelota;
       g.ball.vy = Math.abs(g.ball.vy);
@@ -121,7 +125,7 @@ setInterval(() => {
       io.to(roomId).emit('sound', 'wall');
     }
 
-    // Rebote pala izquierda (si cruzó la línea de la pala, rebota siempre)
+    // Rebote pala izquierda
     if (g.ball.vx < 0 && antesX - tamanoPelota >= 35 && g.ball.x - tamanoPelota <= 35) {
       if (g.ball.y + tamanoPelota >= g.p1Y && g.ball.y - tamanoPelota <= g.p1Y + g.p1H) {
         g.ball.x = 35 + tamanoPelota;
@@ -133,7 +137,7 @@ setInterval(() => {
       }
     }
 
-    // Rebote pala derecha (si cruzó la línea de la pala, rebota siempre)
+    // Rebote pala derecha
     if (g.ball.vx > 0 && antesX + tamanoPelota <= 765 && g.ball.x + tamanoPelota >= 765) {
       if (g.ball.y + tamanoPelota >= g.p2Y && g.ball.y - tamanoPelota <= g.p2Y + g.p2H) {
         g.ball.x = 765 - tamanoPelota;
@@ -156,7 +160,8 @@ setInterval(() => {
       resetBall(g, -1);
     }
 
-    if (g.scores[0] >= WIN_SCORE || g.scores[1] >= WIN_SCORE) {
+    // Comprobamos si alguien llegó a los puntos elegidos para esta partida
+    if (g.scores[0] >= g.winScore || g.scores[1] >= g.winScore) {
       io.to(roomId).emit('gameOver', { scores: g.scores });
       delete games[roomId];
     } else {
