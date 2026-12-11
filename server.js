@@ -34,7 +34,7 @@ io.on('connection', (socket) => {
         p1H: 100,
         p2H: 100,
         ball: { x: 400, y: 250, vx: 5, vy: 4 },
-        scores:,
+        scores: [ 0, 0 ],
         powerUp: { active: false, x: 400, y: 250, type: 'big', timer: 0 },
         lastHit: null
       };
