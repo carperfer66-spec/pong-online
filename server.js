@@ -31,7 +31,7 @@ io.on('connection', (socket) => {
         p1H: 100,
         p2H: 100,
         ball: { x: 400, y: 250, vx: 5, vy: 4 },
-        scores: [0, 0],
+        scores:,
         powerUp: { active: false, x: 400, y: 250, type: 'big', timer: 0 },
         lastHit: null
       };
@@ -70,6 +70,11 @@ io.on('connection', (socket) => {
 setInterval(() => {
   for (const roomId in games) {
     const g = games[roomId];
+
+    // Guardamos dónde estaba la pelota justo antes de moverse
+    const antesX = g.ball.x;
+    const tamanoPelota = 10; // El grosor de la pelota
+
     g.ball.x += g.ball.vx;
     g.ball.y += g.ball.vy;
 
@@ -105,28 +110,39 @@ setInterval(() => {
       }
     }
 
-    // Rebote techo y suelo
-    if (g.ball.y <= 10 || g.ball.y >= 490) {
-      g.ball.vy *= -1;
+    // Rebote techo y suelo (teniendo en cuenta el grosor de la pelota)
+    if (g.ball.y <= tamanoPelota) {
+      g.ball.y = tamanoPelota;
+      g.ball.vy = Math.abs(g.ball.vy);
+      io.to(roomId).emit('sound', 'wall');
+    } else if (g.ball.y >= 500 - tamanoPelota) {
+      g.ball.y = 500 - tamanoPelota;
+      g.ball.vy = -Math.abs(g.ball.vy);
       io.to(roomId).emit('sound', 'wall');
     }
 
-    // Rebote pala izquierda
-    if (g.ball.x <= 35 && g.ball.x >= 20 && g.ball.y >= g.p1Y && g.ball.y <= g.p1Y + g.p1H) {
-      g.ball.vx = Math.abs(g.ball.vx) * 1.05;
-      const hitPos = (g.ball.y - (g.p1Y + g.p1H / 2)) / (g.p1H / 2);
-      g.ball.vy = hitPos * 6;
-      g.lastHit = 0;
-      io.to(roomId).emit('sound', 'paddle');
+    // Rebote pala izquierda (si cruzó la línea de la pala, rebota siempre)
+    if (g.ball.vx < 0 && antesX - tamanoPelota >= 35 && g.ball.x - tamanoPelota <= 35) {
+      if (g.ball.y + tamanoPelota >= g.p1Y && g.ball.y - tamanoPelota <= g.p1Y + g.p1H) {
+        g.ball.x = 35 + tamanoPelota;
+        g.ball.vx = Math.min(Math.abs(g.ball.vx) * 1.05, 22);
+        const hitPos = (g.ball.y - (g.p1Y + g.p1H / 2)) / (g.p1H / 2);
+        g.ball.vy = hitPos * 6;
+        g.lastHit = 0;
+        io.to(roomId).emit('sound', 'paddle');
+      }
     }
 
-    // Rebote pala derecha
-    if (g.ball.x >= 765 && g.ball.x <= 780 && g.ball.y >= g.p2Y && g.ball.y <= g.p2Y + g.p2H) {
-      g.ball.vx = -Math.abs(g.ball.vx) * 1.05;
-      const hitPos = (g.ball.y - (g.p2Y + g.p2H / 2)) / (g.p2H / 2);
-      g.ball.vy = hitPos * 6;
-      g.lastHit = 1;
-      io.to(roomId).emit('sound', 'paddle');
+    // Rebote pala derecha (si cruzó la línea de la pala, rebota siempre)
+    if (g.ball.vx > 0 && antesX + tamanoPelota <= 765 && g.ball.x + tamanoPelota >= 765) {
+      if (g.ball.y + tamanoPelota >= g.p2Y && g.ball.y - tamanoPelota <= g.p2Y + g.p2H) {
+        g.ball.x = 765 - tamanoPelota;
+        g.ball.vx = -Math.min(Math.abs(g.ball.vx) * 1.05, 22);
+        const hitPos = (g.ball.y - (g.p2Y + g.p2H / 2)) / (g.p2H / 2);
+        g.ball.vy = hitPos * 6;
+        g.lastHit = 1;
+        io.to(roomId).emit('sound', 'paddle');
+      }
     }
 
     // Goles
