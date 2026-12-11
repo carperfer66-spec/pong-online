@@ -55,7 +55,6 @@
     const c = document.getElementById('c');
     const ctx = c.getContext('2d');
 
-    // Generador de sonidos retro sin archivos externos
     let audioCtx = null;
     function playSound(type) {
       try {
@@ -101,10 +100,9 @@
     let targetScore = 15, lastSentY = null;
     let p1Y = 200, p2Y = 200, p1H = 100, p2H = 100;
     let ball = { x: 400, y: 250, vx: 5, vy: 3 };
-    let scores =;
+    let scores = new Array(0, 0);
     let pUp = { active: false };
     let keys = {}, mUp = false, mDown = false, lastY = null;
-
     document.querySelectorAll('.c-btn').forEach(b => b.onclick = async () => {
       document.querySelectorAll('.c-btn').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
@@ -157,7 +155,7 @@
       playSound('paddle');
       mode = m;
       targetScore = getSelectedScore();
-      scores =;
+      scores = new Array(0, 0);
       p1Y = 200;
       p2Y = 200;
       ball = { x: 400, y: 250, vx: 5, vy: 3 };
@@ -179,12 +177,12 @@
 
     if (socket) {
       socket.on('waiting', () => document.getElementById('status').innerText = `Esperando rival (a ${targetScore} pts)...`);
-      socket.on('matchStart', d => { mode = 'online'; roomId = d.roomId; pIdx = d.playerIndex; scores =; lastSentY = null; show(); loop(); });
+      socket.on('matchStart', d => { mode = 'online'; roomId = d.roomId; pIdx = d.playerIndex; scores = new Array(0, 0); lastSentY = null; show(); loop(); });
       socket.on('sound', type => playSound(type));
       socket.on('state', s => {
         if (!s) return;
         if (pIdx === 0) p2Y = s.p2Y; else p1Y = s.p1Y;
-        p1H = s.p1H; p2H = s.p2H; ball = s.ball; scores = s.scores ||; pUp = s.powerUp;
+        p1H = s.p1H; p2H = s.p2H; ball = s.ball; scores = s.scores || new Array(0, 0); pUp = s.powerUp;
       });
       socket.on('gameOver', d => { alert(`Fin: ${d.scores[0]} - ${d.scores[1]}`); location.reload(); });
       socket.on('opponentLeft', () => { alert('Rival desconectado'); location.reload(); });
@@ -198,7 +196,6 @@
       y = Math.max(0, Math.min(500 - h, y));
       if (mode === 'online' && pIdx === 1) p2Y = y; else p1Y = y;
 
-      // Solo enviamos al servidor si la pala se ha movido (evita lag y spam)
       if (mode === 'online' && socket && Math.round(y) !== lastSentY) {
         lastSentY = Math.round(y);
         socket.emit('move', { roomId, y: lastSentY });
@@ -255,7 +252,6 @@
       ctx.fillText(scores[0] ?? 0, 200, 280);
       if (mode !== 'survival') ctx.fillText(scores[1] ?? 0, 600, 280);
 
-      // Power-ups diferenciados por color e icono
       if (pUp?.active) {
         const pColors = { big: '#0f6', small: '#f35', fast: '#fa0' };
         const pIcons = { big: '+', small: '-', fast: '⚡' };
