@@ -12,6 +12,8 @@
     .ctrls { display: flex; gap: 5px; margin: 10px 0 15px; }
     .c-btn { flex: 1; padding: 8px; background: #181828; color: #aaa; border: 1px solid #444; border-radius: 6px; cursor: pointer; }
     .c-btn.active { border-color: #0ff; color: #fff; background: #0ff3; font-weight: bold; }
+    .score-box { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 15px; background: #181828; padding: 8px; border-radius: 8px; border: 1px solid #333; }
+    .score-box input { width: 65px; padding: 6px; background: #080810; border: 1px solid #0ff; color: #fff; font-size: 1.1rem; font-weight: bold; text-align: center; border-radius: 6px; }
     .m-btn { width: 100%; padding: 12px; margin: 6px 0; background: none; border: 2px solid #0ff; color: #fff; font-weight: bold; border-radius: 8px; cursor: pointer; }
     .m-btn.pink { border-color: #f0f; }
     canvas { display: none; background: #05050a; border: 2px solid #0ff; max-width: 98vw; max-height: 85vh; }
@@ -30,6 +32,12 @@
       <button class="c-btn" data-m="buttons">🔘 Botones</button>
       <button class="c-btn" data-m="gyro">📐 Inclinar</button>
     </div>
+
+    <div class="score-box">
+      <label for="winScore" style="color:#0ff; font-size:0.9rem;">🏆 Puntos para ganar:</label>
+      <input type="number" id="winScore" value="15" min="1" max="99">
+    </div>
+
     <button class="m-btn" onclick="startLocal('ai')">🤖 1 JUGADOR (VS IA)</button>
     <button class="m-btn" onclick="startLocal('survival')">🧱 FRONTÓN</button>
     <button class="m-btn pink" onclick="findOnline(false)">🌐 2 JUGADORES ONLINE</button>
@@ -47,10 +55,53 @@
     const c = document.getElementById('c');
     const ctx = c.getContext('2d');
 
+    // Generador de sonidos retro sin archivos externos
+    let audioCtx = null;
+    function playSound(type) {
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        const now = audioCtx.currentTime;
+
+        if (type === 'paddle') {
+          osc.type = 'square';
+          osc.frequency.setValueAtTime(480, now);
+          gain.gain.setValueAtTime(0.08, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+          osc.start(now); osc.stop(now + 0.08);
+        } else if (type === 'wall') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(260, now);
+          gain.gain.setValueAtTime(0.08, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+          osc.start(now); osc.stop(now + 0.06);
+        } else if (type === 'score') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(180, now);
+          osc.frequency.linearRampToValueAtTime(90, now + 0.3);
+          gain.gain.setValueAtTime(0.1, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+          osc.start(now); osc.stop(now + 0.3);
+        } else if (type === 'powerup') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(500, now);
+          osc.frequency.exponentialRampToValueAtTime(950, now + 0.2);
+          gain.gain.setValueAtTime(0.1, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+          osc.start(now); osc.stop(now + 0.2);
+        }
+      } catch (e) {}
+    }
+
     let ctrl = 'trackpad', mode = null, roomId = null, pIdx = 0;
+    let targetScore = 15, lastSentY = null;
     let p1Y = 200, p2Y = 200, p1H = 100, p2H = 100;
     let ball = { x: 400, y: 250, vx: 5, vy: 3 };
-    let scores = [0, 0];
+    let scores =;
     let pUp = { active: false };
     let keys = {}, mUp = false, mDown = false, lastY = null;
 
@@ -90,6 +141,11 @@
       if (mode === 'online' && pIdx === 1) p2Y += s; else p1Y += s;
     };
 
+    function getSelectedScore() {
+      const val = parseInt(document.getElementById('winScore').value, 10);
+      return (val && val > 0) ? val : 15;
+    }
+
     function show() {
       document.getElementById('menu').style.display = 'none';
       c.style.display = 'block';
@@ -98,8 +154,10 @@
     }
 
     function startLocal(m) {
+      playSound('paddle');
       mode = m;
-      scores = [0, 0];
+      targetScore = getSelectedScore();
+      scores =;
       p1Y = 200;
       p2Y = 200;
       ball = { x: 400, y: 250, vx: 5, vy: 3 };
@@ -108,22 +166,25 @@
     }
 
     function findOnline(chaos) {
+      playSound('paddle');
       const statusEl = document.getElementById('status');
       if (!socket) {
         statusEl.innerText = 'Modo online no disponible en este servidor.';
         return;
       }
-      statusEl.innerText = 'Buscando rival...';
-      socket.emit('findMatch', { chaosMode: chaos });
+      targetScore = getSelectedScore();
+      statusEl.innerText = `Buscando rival (a ${targetScore} pts)...`;
+      socket.emit('findMatch', { chaosMode: chaos, winScore: targetScore });
     }
 
     if (socket) {
-      socket.on('waiting', () => document.getElementById('status').innerText = 'Esperando rival...');
-      socket.on('matchStart', d => { mode = 'online'; roomId = d.roomId; pIdx = d.playerIndex; scores = [0, 0]; show(); loop(); });
+      socket.on('waiting', () => document.getElementById('status').innerText = `Esperando rival (a ${targetScore} pts)...`);
+      socket.on('matchStart', d => { mode = 'online'; roomId = d.roomId; pIdx = d.playerIndex; scores =; lastSentY = null; show(); loop(); });
+      socket.on('sound', type => playSound(type));
       socket.on('state', s => {
         if (!s) return;
         if (pIdx === 0) p2Y = s.p2Y; else p1Y = s.p1Y;
-        p1H = s.p1H; p2H = s.p2H; ball = s.ball; scores = s.scores || [0, 0]; pUp = s.powerUp;
+        p1H = s.p1H; p2H = s.p2H; ball = s.ball; scores = s.scores ||; pUp = s.powerUp;
       });
       socket.on('gameOver', d => { alert(`Fin: ${d.scores[0]} - ${d.scores[1]}`); location.reload(); });
       socket.on('opponentLeft', () => { alert('Rival desconectado'); location.reload(); });
@@ -136,26 +197,56 @@
       if (keys['ArrowDown'] || keys['s'] || mDown) y += 8;
       y = Math.max(0, Math.min(500 - h, y));
       if (mode === 'online' && pIdx === 1) p2Y = y; else p1Y = y;
-      if (mode === 'online' && socket) socket.emit('move', { roomId, y });
+
+      // Solo enviamos al servidor si la pala se ha movido (evita lag y spam)
+      if (mode === 'online' && socket && Math.round(y) !== lastSentY) {
+        lastSentY = Math.round(y);
+        socket.emit('move', { roomId, y: lastSentY });
+      }
 
       if (mode !== 'online') {
-        ball.x += ball.vx; ball.y += ball.vy;
-        if (ball.y <= 10 || ball.y >= 490) ball.vy *= -1;
-        if (ball.x <= 35 && ball.x >= 20 && ball.y >= p1Y && ball.y <= p1Y + p1H) {
-          ball.vx = Math.abs(ball.vx) * 1.05;
-          ball.vy = ((ball.y - (p1Y + p1H / 2)) / (p1H / 2)) * 6;
-          if (mode === 'survival') scores[0]++;
+        const antesX = ball.x;
+        const r = 10;
+        ball.x += ball.vx;
+        ball.y += ball.vy;
+
+        if (ball.y <= r) { ball.y = r; ball.vy = Math.abs(ball.vy); playSound('wall'); }
+        else if (ball.y >= 500 - r) { ball.y = 500 - r; ball.vy = -Math.abs(ball.vy); playSound('wall'); }
+
+        if (ball.vx < 0 && antesX - r >= 35 && ball.x - r <= 35) {
+          if (ball.y + r >= p1Y && ball.y - r <= p1Y + p1H) {
+            ball.x = 35 + r;
+            ball.vx = Math.min(Math.abs(ball.vx) * 1.05, 22);
+            ball.vy = ((ball.y - (p1Y + p1H / 2)) / (p1H / 2)) * 6;
+            if (mode === 'survival') scores[0]++;
+            playSound('paddle');
+          }
         }
+
         if (mode === 'ai') {
           if (p2Y + p2H / 2 < ball.y - 15) p2Y += 5;
           else if (p2Y + p2H / 2 > ball.y + 15) p2Y -= 5;
-          if (ball.x >= 765 && ball.x <= 780 && ball.y >= p2Y && ball.y <= p2Y + p2H) ball.vx = -Math.abs(ball.vx) * 1.05;
-          if (ball.x < 0) { scores[1]++; ball = { x: 400, y: 250, vx: 5, vy: 3 }; }
-          if (ball.x > 800) { scores[0]++; ball = { x: 400, y: 250, vx: -5, vy: -3 }; }
-          if (scores[0] >= 15 || scores[1] >= 15) { alert(scores[0] >= 15 ? '¡GANASTE!' : '¡GANÓ IA!'); location.reload(); return; }
+          p2Y = Math.max(0, Math.min(500 - p2H, p2Y));
+
+          if (ball.vx > 0 && antesX + r <= 765 && ball.x + r >= 765) {
+            if (ball.y + r >= p2Y && ball.y - r <= p2Y + p2H) {
+              ball.x = 765 - r;
+              ball.vx = -Math.min(Math.abs(ball.vx) * 1.05, 22);
+              ball.vy = ((ball.y - (p2Y + p2H / 2)) / (p2H / 2)) * 6;
+              playSound('paddle');
+            }
+          }
+
+          if (ball.x < 0) { scores[1]++; playSound('score'); ball = { x: 400, y: 250, vx: 5, vy: 3 }; }
+          if (ball.x > 800) { scores[0]++; playSound('score'); ball = { x: 400, y: 250, vx: -5, vy: -3 }; }
+          if (scores[0] >= targetScore || scores[1] >= targetScore) {
+            alert(scores[0] >= targetScore ? '¡GANASTE!' : '¡GANÓ IA!');
+            location.reload();
+            return;
+          }
         } else if (mode === 'survival') {
-          if (ball.x >= 785) ball.vx = -Math.abs(ball.vx);
-          if (ball.x < 0) { alert(`Puntos: ${scores[0]}`); location.reload(); return; }
+          if (ball.x + r >= 785) { ball.x = 785 - r; ball.vx = -Math.abs(ball.vx); playSound('wall'); }
+          if (ball.x < 0) { playSound('score'); alert(`Puntos: ${scores[0]}`); location.reload(); return; }
         }
       }
 
@@ -163,7 +254,20 @@
       ctx.fillStyle = '#fff2'; ctx.font = 'bold 100px sans-serif'; ctx.textAlign = 'center';
       ctx.fillText(scores[0] ?? 0, 200, 280);
       if (mode !== 'survival') ctx.fillText(scores[1] ?? 0, 600, 280);
-      if (pUp?.active) { ctx.fillStyle = '#ff0'; ctx.beginPath(); ctx.arc(pUp.x, pUp.y, 15, 0, 7); ctx.fill(); }
+
+      // Power-ups diferenciados por color e icono
+      if (pUp?.active) {
+        const pColors = { big: '#0f6', small: '#f35', fast: '#fa0' };
+        const pIcons = { big: '+', small: '-', fast: '⚡' };
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = pColors[pUp.type] || '#ff0';
+        ctx.fillStyle = ctx.shadowColor;
+        ctx.beginPath(); ctx.arc(pUp.x, pUp.y, 16, 0, 7); ctx.fill();
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#000'; ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(pIcons[pUp.type] || '?', pUp.x, pUp.y + 6);
+      }
+
       ctx.shadowBlur = 15; ctx.shadowColor = '#0ff'; ctx.fillStyle = '#0ff'; ctx.fillRect(20, p1Y, 15, p1H);
       ctx.shadowColor = mode === 'survival' ? '#ff0' : '#f0f'; ctx.fillStyle = ctx.shadowColor;
       ctx.fillRect(mode === 'survival' ? 785 : 765, mode === 'survival' ? 0 : p2Y, 15, mode === 'survival' ? 500 : p2H);
@@ -173,9 +277,9 @@
     }
   </script>
   <script>
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('sw.js');
-  }
-</script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js');
+    }
+  </script>
 </body>
 </html>
